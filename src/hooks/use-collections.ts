@@ -7,6 +7,7 @@ import { useTeam } from "./use-team";
 import { emit, subscribe } from "@/lib/refresh-bus";
 import { revalidateSlugCache } from "@/lib/revalidate-slug";
 import { toast } from "sonner";
+import { friendlyDbError, NO_EDIT_PERMISSION } from "@/lib/db-errors";
 import { planLimit, isUnlimited, hasFeature } from "@/lib/entitlements";
 import { Database } from "@/types/database";
 
@@ -197,11 +198,9 @@ export function useCollections() {
         .single();
 
       if (error) {
-        const msg = error.message?.includes("PLAN_LIMIT:")
-          ? error.message.replace(/^.*PLAN_LIMIT:\s*/, "")
-          : error.message || "Failed to create collection";
+        const msg = friendlyDbError(error, "Failed to create collection");
         toast.error(msg);
-        throw error;
+        throw new Error(msg);
       }
 
       const row = { ...data, link_count: 0 } as Collection;
@@ -225,11 +224,19 @@ export function useCollections() {
     async (id: string) => {
       const rotatorSlug = collections.find((c) => c.id === id)?.rotator_slug;
 
-      const { error } = await supabase.from("collections").delete().eq("id", id);
+      const { data, error } = await supabase.from("collections").delete().eq("id", id).select("id");
 
       if (error) {
-        toast.error(error.message || "Failed to delete collection");
-        throw error;
+        const msg = friendlyDbError(error, "Failed to delete collection");
+        toast.error(msg);
+        throw new Error(msg);
+      }
+
+      // Delete is owner-only; RLS blocks it silently (no error, zero rows).
+      if (!data?.length) {
+        const msg = "Couldn't delete — only the team owner can delete collections.";
+        toast.error(msg);
+        throw new Error(msg);
       }
 
       setCollections((prev) => prev.filter((c) => c.id !== id));
@@ -256,20 +263,17 @@ export function useCollections() {
         throw new Error(msg);
       }
 
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("collections")
         .update(updates)
-        .eq("id", id);
+        .eq("id", id)
+        .select("id");
 
-      if (error) {
-        if (!opts?.silent) {
-          toast.error(
-            error.message?.includes("PLAN_LIMIT:")
-              ? error.message.replace(/^.*PLAN_LIMIT:\s*/, "")
-              : "Failed to update collection"
-          );
-        }
-        throw error;
+      // RLS blocks an update silently: no error, zero rows.
+      if (error || !data?.length) {
+        const msg = error ? friendlyDbError(error, "Failed to update collection") : NO_EDIT_PERMISSION;
+        if (!opts?.silent) toast.error(msg);
+        throw new Error(msg);
       }
 
       revalidateSlugCache({ slugs: [previousRotatorSlug, updates.rotator_slug] });
@@ -338,13 +342,21 @@ export function useCollections() {
       ];
 
       for (const linkId of linkIds) {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from("links")
           .update({ collection_id: collectionId })
-          .eq("id", linkId);
+          .eq("id", linkId)
+          .select("id");
 
-        if (error) {
-          console.error("Error moving link:", error.message);
+        // RLS blocks an update silently: no error, zero rows.
+        if (error || !data?.length) {
+          const msg = error ? friendlyDbError(error, "Failed to move link") : NO_EDIT_PERMISSION;
+          toast.error(msg);
+          // Earlier links in the batch may have moved; refresh to show the truth.
+          revalidateSlugCache({ collectionIds: affectedCollectionIds });
+          emit("links");
+          emit("collections");
+          throw new Error(msg);
         }
       }
 

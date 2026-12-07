@@ -134,8 +134,13 @@ export function LinkList() {
 
   const handleBulkPause = async () => {
     const count = selectedIds.size;
-    for (const id of selectedIds) {
-      await updateLink(id, { is_active: false });
+    try {
+      for (const id of selectedIds) {
+        await updateLink(id, { is_active: false });
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to pause links");
+      return;
     }
     setSelectedIds(new Set());
     toast.success(`${count} link${count !== 1 ? "s" : ""} paused`);
@@ -224,7 +229,9 @@ export function LinkList() {
               <LinkCard
                 key={link.id}
                 link={link}
-                onToggleActive={(id, active) => updateLink(id, { is_active: active })}
+                onToggleActive={(id, active) =>
+                  updateLink(id, { is_active: active }).catch((err: Error) => toast.error(err.message))
+                }
                 onDelete={(id) => deleteLink(id)}
                 selected={selectedIds.has(link.id)}
                 onToggleSelect={() => handleToggleSelect(link.id)}

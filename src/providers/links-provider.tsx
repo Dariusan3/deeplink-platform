@@ -16,6 +16,7 @@ import { useTeam } from "@/hooks/use-team";
 import { emit, subscribe } from "@/lib/refresh-bus";
 import { revalidateSlugCache } from "@/lib/revalidate-slug";
 import { toast } from "sonner";
+import { friendlyDbError, NO_EDIT_PERMISSION } from "@/lib/db-errors";
 import { planLimit, isUnlimited } from "@/lib/entitlements";
 import { Link, LinkInsert } from "@/types/links";
 
@@ -220,12 +221,10 @@ export function LinksProvider({
       .single();
 
     if (error) {
-      const friendly = error.message?.includes("PLAN_LIMIT:")
-        ? error.message.replace(/^.*PLAN_LIMIT:\s*/, "")
-        : null;
-      if (friendly) toast.error(friendly);
       console.error("Error creating link:", error.message || error);
-      throw error;
+      // Callers toast err.message, so hand them a readable one (no toast here,
+      // that would show it twice).
+      throw new Error(friendlyDbError(error, "Failed to create link"));
     }
 
     setLinks((prev) => [data, ...prev]);
@@ -258,11 +257,10 @@ export function LinksProvider({
       // them raw, the caller's `err instanceof Error` check misses and the UI
       // falls back to a generic "Failed to save link" that hides the cause.
       // Translate to a real Error with a human message so the toast is useful.
-      const friendly = error.message?.includes("PLAN_LIMIT:")
-        ? error.message.replace(/^.*PLAN_LIMIT:\s*/, "")
-        : error.code === "PGRST116"
-          ? "Couldn't save — you don't have permission to edit this link (only the team owner or an editor can), or it no longer exists."
-          : error.message || "Failed to save link";
+      // An update blocked by RLS matches no rows (PGRST116) instead of raising 42501.
+      const friendly = error.code === "PGRST116"
+        ? "Couldn't save — you don't have permission to edit this link (only the team owner or an editor can), or it no longer exists."
+        : friendlyDbError(error, "Failed to save link");
       throw new Error(friendly);
     }
 
@@ -314,16 +312,19 @@ export function LinksProvider({
     // Optimistic update so the sidebar reflects the change instantly.
     setLinks((prev) => prev.map((l) => (l.id === id ? { ...l, is_favorite: favorite } : l)));
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("links")
       .update({ is_favorite: favorite })
-      .eq("id", id);
+      .eq("id", id)
+      .select("id");
 
-    if (error) {
+    // RLS blocks an update silently: no error, zero rows.
+    if (error || !data?.length) {
       // Revert on failure.
       setLinks((prev) => prev.map((l) => (l.id === id ? { ...l, is_favorite: !favorite } : l)));
-      toast.error(error.message || "Failed to update favorite");
-      throw error;
+      const msg = error ? friendlyDbError(error, "Failed to update favorite") : NO_EDIT_PERMISSION;
+      toast.error(msg);
+      throw new Error(msg);
     }
     // Cross-instance update — favorites toggle in the sidebar without refetch.
     emit("links", { kind: "refetch" });

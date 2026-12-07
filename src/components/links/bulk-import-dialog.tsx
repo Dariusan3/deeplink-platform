@@ -99,9 +99,10 @@ export function BulkImportDialog() {
         setRows((prev) =>
           prev.map((r) => (r === row ? { ...r, status: "success" } : r))
         );
-      } catch {
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Import failed";
         setRows((prev) =>
-          prev.map((r) => (r === row ? { ...r, status: "error", error: "Import failed" } : r))
+          prev.map((r) => (r === row ? { ...r, status: "error", error: message } : r))
         );
       }
     }
